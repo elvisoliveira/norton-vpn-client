@@ -1,0 +1,3 @@
+# live state/tokens - never commit
+state.json
+state.json.tmp
