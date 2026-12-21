@@ -30,6 +30,7 @@ import secrets
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -195,10 +196,19 @@ def cmd_onboard(args, s=None):
         sys.exit("antiforgery token not found")
     xsrf = m.group(1)
 
-    # CCT cookie with the product context (the plugin sets it client-side)
-    cct = ("%26pdt%3DNSV%2F" + APP_VERSION + "%2FAndroid%2F17%26debug%3Dfalse"
-           "%26xtenantname%3DNortonGen%26xtenantid%3D" + tenant +
-           "%26gentheme%3Dlight%26showgenstacklayout%3Dtrue%26ismultitenantcapable%3Dtrue")
+    # CCT cookie with the product context (the plugin sets it client-side). It's a
+    # query-string ("&k=v&k=v...") URL-encoded once; build it readably then encode.
+    cct_params = {
+        "pdt": "NSV/%s/Android/17" % APP_VERSION,
+        "debug": "false",
+        "xtenantname": "NortonGen",
+        "xtenantid": tenant,
+        "gentheme": "light",
+        "showgenstacklayout": "true",
+        "ismultitenantcapable": "true",
+    }
+    raw = "".join("&%s=%s" % (k, v) for k, v in cct_params.items())
+    cct = urllib.parse.quote(raw, safe="")
     cj.set_cookie(http.cookiejar.Cookie(0, "CCT", cct, None, False, "cloudconnect2.norton.com",
                                         True, False, "/", True, True, None, False, None, None, {}))
 
@@ -369,7 +379,7 @@ def cmd_connect(args):
 
 
 CMDS = {"login": cmd_login, "onboard": lambda a: cmd_onboard(a), "setup": cmd_setup,
-        "renew": lambda a: (renew(load_state(), force=True), print("renovado."))[1],
+        "renew": lambda a: (renew(load_state(), force=True), print("renewed."))[1],
         "connect": cmd_connect, "geos": cmd_geos, "status": cmd_status}
 
 
@@ -391,7 +401,7 @@ def _check_constants():
 
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in CMDS:
-        print(__doc__); print("comandos:", ", ".join(CMDS)); sys.exit(1)
+        print(__doc__); print("commands:", ", ".join(CMDS)); sys.exit(1)
     _check_constants()
     CMDS[sys.argv[1]](sys.argv[2:])
 
