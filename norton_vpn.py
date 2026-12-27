@@ -37,14 +37,23 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "state.json")
+ENV_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "norton-vpn.env")
+
+if os.path.exists(ENV_FILE):  # KEY=VALUE lines; the environment wins
+    for line in open(ENV_FILE):
+        k, sep, v = line.strip().partition("=")
+        if sep:
+            os.environ.setdefault(k, v)
+os.umask(0o077)  # tokens and credentials are private from creation
 
 # --- app static identity (public; shipped in every Norton VPN Android install) ---
 LOGIN = "https://login.norton.com"
 CC = "https://cloudconnect2.norton.com"
 SE = "https://api.se-platform.com"
 NSL_CLIENT_ID = os.environ.get("NORTON_NSL_CLIENT_ID", "XP3VXGIM3H/accesstoken.nms.norton.com/symantec")
-# nsl.shared_secret and se-client-api-key are app constants (assets/n360.properties).
-# Not shipped here: extract them from YOUR OWN APK and export as env (see README), or edit below.
+# tenant.id, nsl.shared_secret and se-client-api-key are app constants (assets/n360.properties).
+# Not shipped here: extract them from YOUR OWN APK and put them in ENV_FILE (see README).
+TENANT_ID = os.environ.get("NORTON_TENANT_ID", "SET_ME_from_n360.properties")
 NSL_SHARED_SECRET = os.environ.get("NORTON_NSL_SHARED_SECRET", "SET_ME_from_n360.properties")
 SE_CLIENT_API_KEY = os.environ.get("NORTON_SE_CLIENT_API_KEY", "SET_ME_from_n360.properties")
 SE_CLIENT_TYPE = "nlk401"
@@ -138,14 +147,13 @@ def cmd_login(args):
         sys.exit("usage: norton_vpn.py login <email>")
     email = args[0]
     s = device(load_state())
-    # tenant is unknown before the first login; NSL start/verify don't need a real tenant
-    tenant = s.get("tenant", "00000000-0000-0000-0000-000000000000")
+    tenant = s.get("tenant", TENANT_ID)
     flow = str(uuid.uuid4())
-    st, _ = nsl_call("/sso/api/login/passwordless/start",
+    st, resp = nsl_call("/sso/api/login/passwordless/start",
                      {"username": email, "locale": "en-US", "authIntent": "SIGN_IN"},
                      tenant, s["machine_id"], flow)
     if st != 204:
-        sys.exit("login start HTTP %s (is NSL_SHARED_SECRET correct?)" % st)
+        sys.exit("login start HTTP %s: %s\nNo OTP was sent. See Troubleshooting in the README." % (st, resp[:200]))
     otp = input("OTP sent to %s. Code: " % email).strip()
     st, resp = nsl_call("/sso/api/login/passwordless/verify",
                         {"username": email, "emailOTP": otp},
@@ -298,6 +306,8 @@ def se_headers(jwt=None, basic=None):
 
 def renew(s, force=False):
     """Renew the se-platform JWT if near expiry; rotates the refresh token."""
+    if not s.get("device_udid") or not s.get("se_refresh"):
+        sys.exit("not activated. run: norton_vpn.py setup <email>")
     jwt = s.get("se_jwt")
     if jwt and not force:
         try:
@@ -312,8 +322,11 @@ def renew(s, force=False):
     if st != 200:
         sys.exit("renew HTTP %s (re-onboard: norton_vpn.py onboard). %s" % (st, resp[:150]))
     d = json.loads(resp); data = d.get("data", d)
-    s["se_jwt"] = d.get("access_token") or data.get("access_token")
-    s["se_refresh"] = d.get("refresh_token") or data.get("refresh_token")
+    acc = d.get("access_token") or data.get("access_token")
+    ref = d.get("refresh_token") or data.get("refresh_token")
+    if not acc or not ref:
+        sys.exit("renew: no tokens in the response; keeping the saved ones")
+    s["se_jwt"], s["se_refresh"] = acc, ref
     save_state(s)
     return s
 
@@ -322,7 +335,7 @@ def se_get(s, path):
     s = renew(s)
     st, resp = req(SE + path, "GET", se_headers(jwt=s["se_jwt"]))
     if st != 200:
-        sys.exit("HTTP %s em %s: %s" % (st, path, resp[:200]))
+        sys.exit("HTTP %s on %s: %s" % (st, path, resp[:200]))
     return json.loads(resp)
 
 
@@ -376,6 +389,7 @@ def cmd_connect(args):
     print("  sudo openvpn --client --dev tun --remote %s %s udp \\" % (ip, port))
     print("    --auth-user-pass %s --ca %s \\" % (auth, ca))
     print("    --remote-cert-tls server --auth-nocache --verb 3")
+    print("\nCtrl+C disconnects. DNS leaks and AUTH_FAILED: see README.")
 
 
 CMDS = {"login": cmd_login, "onboard": lambda a: cmd_onboard(a), "setup": cmd_setup,
@@ -384,25 +398,29 @@ CMDS = {"login": cmd_login, "onboard": lambda a: cmd_onboard(a), "setup": cmd_se
 
 
 def _check_constants():
-    missing = [n for n, v in (("NORTON_NSL_SHARED_SECRET", NSL_SHARED_SECRET),
+    missing = [n for n, v in (("NORTON_TENANT_ID", TENANT_ID),
+                              ("NORTON_NSL_SHARED_SECRET", NSL_SHARED_SECRET),
                               ("NORTON_SE_CLIENT_API_KEY", SE_CLIENT_API_KEY))
                if not v or v.startswith("SET_ME")]
     if missing:
         sys.exit(
             "\n  Missing app constants: %s\n\n"
             "  These are values from the Norton VPN APK itself (assets/n360.properties),\n"
-            "  not account secrets. Extract them once and export (see README):\n\n"
+            "  not account secrets. Extract them once (see README):\n\n"
             "    unzip -p NortonVPN.apk assets/n360.properties \\\n"
-            "      | grep -E 'nsl.shared_secret|se.?client.?api.?key'\n\n"
-            "    export NORTON_NSL_SHARED_SECRET=...\n"
-            "    export NORTON_SE_CLIENT_API_KEY=...\n"
-            % ", ".join(missing))
+            "      | grep -E 'tenant.id|nsl.shared_secret|se.?client.?api.?key'\n\n"
+            "  and save them in %s:\n\n"
+            "    NORTON_TENANT_ID=...\n"
+            "    NORTON_NSL_SHARED_SECRET=...\n"
+            "    NORTON_SE_CLIENT_API_KEY=...\n"
+            % (", ".join(missing), ENV_FILE))
 
 
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in CMDS:
         print(__doc__); print("commands:", ", ".join(CMDS)); sys.exit(1)
-    _check_constants()
+    if sys.argv[1] != "status":  # status only reads local state
+        _check_constants()
     CMDS[sys.argv[1]](sys.argv[2:])
 
 

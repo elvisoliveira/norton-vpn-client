@@ -12,25 +12,26 @@ Norton VPN is, underneath, the SurfEasy / Avast SecureLine SDK talking to the
 
 - Python 3 (standard library only).
 - `openvpn` installed.
-- Two **app constants** from the Norton VPN Android APK (shipped in every install, not
-  account secrets): `nsl.shared_secret` and the `se-client-api-key`. Extract them once
+- Three **app constants** from the Norton VPN Android APK (shipped in every install, not
+  account secrets): `tenant.id`, `nsl.shared_secret` and the `se-client-api-key`. Extract them once
   from `assets/n360.properties` in the APK:
 
   ```sh
-  unzip -p NortonVPN.apk assets/n360.properties | grep -E 'nsl.shared_secret|se.?client.?api.?key|client_id'
+  unzip -p NortonVPN.apk assets/n360.properties | grep -E 'tenant.id|nsl.shared_secret|se.?client.?api.?key|client_id'
   ```
 
-  Then export them (or edit the constants at the top of `norton_vpn.py`):
+  Save them, in that order, in `~/.config/norton-vpn.env` (read automatically; never commit it):
 
   ```sh
-  export NORTON_NSL_SHARED_SECRET=...        # nsl.shared_secret
-  export NORTON_SE_CLIENT_API_KEY=...        # se-client-api-key (a.k.a. Product Code)
+  NORTON_TENANT_ID=...
+  NORTON_NSL_SHARED_SECRET=...
+  NORTON_SE_CLIENT_API_KEY=...
   ```
 
 ## Use
 
 ```sh
-python3 norton_vpn.py setup you@email.com   # login (type the e-mail OTP) + activate device
+python3 norton_vpn.py setup you@email.com   # once per machine: e-mail OTP + activate device
 python3 norton_vpn.py connect               # fastest server -> prints the openvpn command
 python3 norton_vpn.py connect GB            # pick a country (see: geos)
 python3 norton_vpn.py geos                  # list countries / location keys
@@ -38,8 +39,19 @@ python3 norton_vpn.py status
 python3 norton_vpn.py renew                 # (automatic on connect)
 ```
 
-`connect` writes the auth/CA files to `$XDG_RUNTIME_DIR` (transient, cleared on
-reboot) and prints the `sudo openvpn ...` line. The server password rotates each `connect`.
+Run the `sudo openvpn ...` line that `connect` prints; Ctrl+C disconnects. The auth/CA files
+go to `$XDG_RUNTIME_DIR` (cleared on reboot) and the password rotates each `connect`.
+
+Don't copy `state.json` between machines: tokens and password rotate, so they would break
+each other. Run `setup` on each one (one license seat each).
+
+## Troubleshooting
+
+- **`login start HTTP 400` (`7002`)**: check `NORTON_TENANT_ID` and `NORTON_NSL_SHARED_SECRET`.
+- **`AUTH_FAILED`**: wait a few seconds and rerun the same `openvpn` command.
+- **No kill switch**: if the VPN drops, traffic goes out directly.
+- **DNS leaks**: the server pushes its own DNS, but other network software may keep using the
+  local one. Check your resolver once connected.
 
 ## How it works (the cycle)
 
@@ -60,4 +72,5 @@ A new device id costs one license seat, so the id is generated once and reused.
 
 - For personal interoperability with a subscription **you own**. Not affiliated with,
   endorsed by, or supported by Norton / Gen Digital. Use at your own risk.
+- Tested with OpenVPN 2.7.5 (UDP).
 - WireGuard isn't implemented (its handshake is proprietary/native); OpenVPN is used.
